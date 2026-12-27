@@ -1,0 +1,346 @@
+app "folder manager" {
+  meta { description: "Manage the simple-folder home-screen widgets: see them, add a new folder, rename, remove and update the copies from the base widget"; version: "1.0.0"; license: "MIT"; category: "home"; owl: 29 }
+  requires { pacman: ["jq"] }
+
+  title: str.app
+  icon: """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+    <rect width="256" height="256" rx="56" fill="#1A1B26"/>
+    <path d="M48 84a14 14 0 0 1 14-14h48l18 18h70a14 14 0 0 1 14 14v86a14 14 0 0 1-14 14H62a14 14 0 0 1-14-14z" fill="currentColor"/>
+    <rect x="74" y="112" width="46" height="46" rx="9" fill="#1A1B26"/>
+    <rect x="136" y="112" width="46" height="46" rx="9" fill="#1A1B26"/>
+    <rect x="74" y="168" width="46" height="18" rx="6" fill="#1A1B26" fill-opacity="0.65"/>
+    <rect x="136" y="168" width="46" height="18" rx="6" fill="#1A1B26" fill-opacity="0.65"/>
+  </svg>"""
+
+  strings {
+    en {
+      app: "folder manager"
+      heading: "folder widgets"
+      add: "add folder"
+      create: "create"
+      cancel: "cancel"
+      namePlaceholder: "folder name (optional)"
+      unnamed: "(no name)"
+      noApps: "no apps yet"
+      rename: "rename"
+      save: "save"
+      delete: "delete"
+      confirmDelete: "tap again to delete"
+      base: "base"
+      updateAll: "update copies from base"
+      confirmUpdate: "tap again to update"
+      home: "home"
+      offHome: "not on home"
+      emptyList: "no folder widgets yet"
+      resultCreate: "folder created"
+      resultRenamed: "folder renamed"
+      resultUpdated: "copies updated from base"
+      resultRemoved: "folder widget removed"
+    }
+    ja {
+      app: "フォルダ管理"
+      heading: "フォルダウィジェット"
+      add: "フォルダを追加"
+      create: "作成"
+      cancel: "キャンセル"
+      namePlaceholder: "フォルダ名（任意）"
+      unnamed: "（名前なし）"
+      noApps: "アプリなし"
+      rename: "名前を変更"
+      save: "保存"
+      delete: "削除"
+      confirmDelete: "もう一度押して削除"
+      base: "ベース"
+      updateAll: "ベースから全コピーを更新"
+      confirmUpdate: "もう一度押して更新"
+      home: "ホーム"
+      offHome: "ホーム外"
+      emptyList: "フォルダウィジェットがありません"
+      resultCreate: "フォルダを作成しました"
+      resultRenamed: "名前を変更しました"
+      resultUpdated: "ベースから全コピーを更新しました"
+      resultRemoved: "フォルダウィジェットを削除しました"
+    }
+  }
+
+  state adding = false
+  state newName = ""
+  state editing = ""
+  state draft = ""
+  state confirmDelete = ""
+  state confirmSync = false
+  state result = ""
+
+  source d = android.drawer
+
+  // One app in a folder's list, with the drawer's icon so it stays right after an update.
+  component FolderApp(a) {
+    let live = a.key ? find(d.apps ?? [], x => x.key == a.key) : null
+    Row {
+      gap: 6
+      align: center
+      padding: [7, 4]
+      radius: 8
+      background: alpha(foreground, 0.10)
+      border: 1
+      borderColor: alpha(foreground, 0.20)
+      // Tap it to open the app, including a work-profile or cloned copy by its drawer key.
+      onTap: {
+        if a.key { open(a.key) } else { if a.pkg { androidApp(a.pkg) } }
+      }
+      Image {
+        src: live != null ? live.icon : (a.icon ?? (a.pkg ? "app:${a.pkg}" : ""))
+        size: 20
+        label: a.name ?? ""
+      }
+      Text { text: a.name ?? a.pkg ?? "?"; fontSize: 12; color: foreground; maxLines: 1 }
+    }
+  }
+
+  // Every simple-folder widget is a file named market-gagelov-simple-folder*.owl. Each one mirrors its
+  // title and apps to ~/.local/share/omalauncher/simple-folders/<file-key>.json, which this app reads.
+  source folders = cmd("""
+    cd /root/.config/omalauncher/widgets || exit 1
+    for f in $(ls -1 market-gagelov-simple-folder*.owl 2>/dev/null | sort -V); do
+      [ -e "$f" ] || continue
+      key=$(basename "$f" .owl)
+      meta=/root/.local/share/omalauncher/simple-folders/$key.json
+      if [ -f "$meta" ]; then
+        name=$(jq -r '.title // ""' "$meta" 2>/dev/null)
+        apps=$(jq -c '.apps // []' "$meta" 2>/dev/null)
+      else
+        name=""
+        apps='[]'
+      fi
+      [ -n "$apps" ] || apps='[]'
+      line=$(grep -F "widget = \"$f\"" /root/.config/omalauncher/home/layout.toml | head -1)
+      x=$(printf '%s\n' "$line" | sed -n 's/.*x = \([0-9]*\).*/\1/p')
+      y=$(printf '%s\n' "$line" | sed -n 's/.*y = \([0-9]*\).*/\1/p')
+      [ -n "$x" ] || x=-1
+      [ -n "$y" ] || y=-1
+      jq -nc --arg file "$f" --arg key "$key" --arg name "$name" --argjson apps "$apps" --argjson x "$x" --argjson y "$y" '{file:$file,key:$key,name:$name,apps:$apps,x:$x,y:$y}'
+    done | jq -s '.'
+  """) every 2s json timeout 15s
+
+  let list = folders ?? []
+
+  Column {
+    fill: true
+    scroll: true
+    padding: [12, 8, 12, 24]
+    gap: 10
+
+    Row {
+      fill: width
+      align: center
+      gap: 8
+      Text { text: str.heading; style: title; weight: 1 }
+      Text { text: "${len(list)}"; style: small; color: alpha(foreground, 0.85) }
+    }
+
+    if len(list) == 0 {
+      Text { text: str.emptyList; color: alpha(foreground, 0.85) }
+    }
+
+    for f in list key f.key {
+      Column {
+        fill: width
+        padding: 10
+        gap: 6
+        radius: 12
+        background: alpha(foreground, 0.09)
+        border: 1
+        borderColor: alpha(foreground, 0.26)
+
+        Row {
+          fill: width
+          align: center
+          gap: 8
+          Text {
+            text: (f.name ?? "") == "" ? str.unnamed : f.name
+            weight: 1
+            maxLines: 1
+            color: (f.name ?? "") == "" ? alpha(foreground, 0.85) : foreground
+          }
+          Text {
+            text: f.x >= 0 ? "${str.home} ${f.x},${f.y}" : str.offHome
+            style: small
+            color: alpha(foreground, 0.85)
+          }
+        }
+
+        Text { text: f.file; fontSize: 11; color: alpha(foreground, 0.78); maxLines: 1 }
+        if len(f.apps ?? []) == 0 {
+          Text { text: str.noApps; style: small; color: alpha(foreground, 0.78) }
+        } else {
+          Flow {
+            gap: 6
+            for a in f.apps ?? [] {
+              FolderApp { a: a }
+            }
+          }
+        }
+
+        if editing == f.key {
+          Row {
+            fill: width
+            gap: 6
+            align: center
+            Input {
+              weight: 1
+              text: draft
+              placeholder: str.namePlaceholder
+              fontSize: 14
+              underline: false
+              focus: true
+              onChange: draft = value
+              onSubmit: {
+                result = run("""owl-send """ + sh(f.file) + """ set title """ + sh(toJson(trim(draft))) + """ 2>/dev/null || true
+mkdir -p /root/.local/share/omalauncher/simple-folders
+meta=/root/.local/share/omalauncher/simple-folders/""" + sh(f.key) + """.json
+if [ -f "$meta" ]; then
+  jq --arg t """ + sh(trim(draft)) + """ '.title = $t' "$meta" > "$meta.tmp" && mv "$meta.tmp" "$meta"
+else
+  printf '{"title":%s,"apps":[]}' """ + sh(toJson(trim(draft))) + """ > "$meta"
+fi
+echo """ + sh(str.resultRenamed) + """
+""")
+                editing = ""
+              }
+            }
+            Text {
+              text: str.save
+              color: accent
+              padding: [8, 4]
+              onTap: {
+                result = run("""owl-send """ + sh(f.file) + """ set title """ + sh(toJson(trim(draft))) + """ 2>/dev/null || true
+mkdir -p /root/.local/share/omalauncher/simple-folders
+meta=/root/.local/share/omalauncher/simple-folders/""" + sh(f.key) + """.json
+if [ -f "$meta" ]; then
+  jq --arg t """ + sh(trim(draft)) + """ '.title = $t' "$meta" > "$meta.tmp" && mv "$meta.tmp" "$meta"
+else
+  printf '{"title":%s,"apps":[]}' """ + sh(toJson(trim(draft))) + """ > "$meta"
+fi
+echo """ + sh(str.resultRenamed) + """
+""")
+                editing = ""
+              }
+            }
+            Text { text: str.cancel; color: alpha(foreground, 0.78); padding: [8, 4]; onTap: editing = "" }
+          }
+        } else {
+          Row {
+            fill: width
+            gap: 10
+            align: center
+            Text {
+              text: str.rename
+              style: small
+              color: accent
+              padding: [8, 4]
+              onTap: { editing = f.key; draft = f.name ?? "" }
+            }
+            if f.key == "market-gagelov-simple-folder" {
+              Text { text: str.base; style: small; color: alpha(foreground, 0.78) }
+            } else {
+              Text {
+                text: confirmDelete == f.key ? str.confirmDelete : str.delete
+                style: small
+                color: confirmDelete == f.key ? bright_red : alpha(foreground, 0.78)
+                padding: [8, 4]
+                onTap: {
+                  if confirmDelete == f.key {
+                    result = run("""mkdir -p /root/.config/omalauncher/widgets/.removed
+if mv -f /root/.config/omalauncher/widgets/""" + sh(f.file) + """ /root/.config/omalauncher/widgets/.removed/""" + sh(f.file) + """; then
+  rm -f /root/.local/share/omalauncher/simple-folders/""" + sh(f.key) + """.json
+  echo """ + sh(str.resultRemoved) + """
+else
+  echo could not remove """ + sh(f.file) + """
+fi
+""")
+                    confirmDelete = ""
+                  } else {
+                    confirmDelete = f.key
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if adding {
+      Column {
+        fill: width
+        padding: 10
+        gap: 6
+        radius: 12
+        background: alpha(foreground, 0.09)
+        border: 1
+        borderColor: alpha(foreground, 0.26)
+        Input {
+          text: newName
+          placeholder: str.namePlaceholder
+          fontSize: 14
+          underline: false
+          focus: true
+          onChange: newName = value
+        }
+        Row {
+          gap: 8
+          align: center
+          Text {
+            text: str.create
+            color: accent
+            padding: [8, 4]
+            onTap: {
+              result = run("bash /root/.local/share/omalauncher/simple-folders/add-folder.sh " + sh(trim(newName)) + " >/dev/null && echo " + sh(str.resultCreate) + " || echo could not create folder")
+              adding = false
+              newName = ""
+            }
+          }
+          Text { text: str.cancel; color: alpha(foreground, 0.78); padding: [8, 4]; onTap: { adding = false; newName = "" } }
+        }
+      }
+    } else {
+      Button { text: str.add; onTap: { adding = true; newName = "" } }
+    }
+
+    Column {
+      gap: 4
+      Text {
+        text: confirmSync ? str.confirmUpdate : str.updateAll
+        style: small
+        color: confirmSync ? bright_red : accent
+        padding: [8, 4]
+        onTap: {
+          if confirmSync {
+            result = run("""cd /root/.config/omalauncher/widgets || exit 1
+base=market-gagelov-simple-folder.owl
+if [ ! -f "$base" ]; then echo base widget missing; exit 1; fi
+for f in $(ls -1 market-gagelov-simple-folder-*.owl 2>/dev/null | sort -V); do
+  [ -e "$f" ] || continue
+  [ "$f" = "$base" ] && continue
+  key=$(basename "$f" .owl)
+  suffix=$(echo "$key" | sed 's/^market-gagelov-simple-folder-//')
+  tmp=$f.tmp
+  sed '1s|^widget ".*"|widget "simple-folder-'"$suffix"'"|' "$base" \
+    | sed 's|^\([[:space:]]*\)let folderKey = ".*"|\1let folderKey = "'"$key"'"|' > "$tmp" \
+    && chmod 600 "$tmp" && mv "$tmp" "$f"
+done
+echo """ + sh(str.resultUpdated) + """
+""")
+            confirmSync = false
+          } else {
+            confirmSync = true
+          }
+        }
+      }
+      if result != "" {
+        Text { text: result; style: small; color: alpha(foreground, 0.85); maxLines: 4 }
+      }
+      Spacer { height: 12 }
+    }
+  }
+}

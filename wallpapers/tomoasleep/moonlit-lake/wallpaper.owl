@@ -1,0 +1,86 @@
+wallpaper "Moonlit Lake" {
+  meta { owl: 32; description: "A calm moonlit lake: a silver moon over dark water, wooded shores and a shimmering trail of light"; version: "1.0.0"; license: "MIT"; category: "world" }
+  source modes = android.modes
+  background: #071028
+  fps: modes.saver ? 0 : 20
+
+  Shader {
+    fill: true
+    fallback: #071028
+    code: """
+      float rand1(float n) {
+        n = fract(n * 0.1031);
+        n *= n + 33.33;
+        return fract(n * n * 2.0);
+      }
+      float noise1(float x) {
+        float i = floor(x);
+        return mix(rand1(i), rand1(i+1.0), smoothstep(0.0,1.0,fract(x)));
+      }
+      float hill(float x) {
+        return noise1(x)*0.065 + noise1(x*3.7)*0.021
+             + noise1(x*12.0)*0.005 + noise1(x*49.0)*0.002;
+      }
+      float forest(float x, float y, float count, float seed) {
+        float id = floor(x*count);
+        float u = abs(fract(x*count)-0.5);
+        float h = (0.35+0.65*rand1(id+seed))*5.4/count;
+        float v = y/h;
+        float branches = fract(v*9.0+rand1(id)*2.0);
+        float span = (1.0-v)*(0.50-0.22*branches)+0.024;
+        return step(v,1.0)*(1.0-smoothstep(span,span+0.035,u));
+      }
+      half4 main(float2 p) {
+        float2 uv = p/size;
+        float x = uv.x;
+        float y = uv.y;
+        float ratio = size.y/size.x;
+        float2 moon = (uv-float2(0.63,0.374))*float2(1.0,ratio);
+        float d = length(moon);
+        float3 silver = float3(0.86,0.96,1.0);
+        float3 ink = float3(0.012,0.033,0.072);
+        float3 c = mix(float3(0.016,0.026,0.092),float3(0.29,0.54,0.70),pow(min(y/0.61,1.0),2.4));
+        c += float3(0.27,0.38,0.51)*(0.45*exp(-5.0*d)+0.65*exp(-24.0*d));
+        float2 grid = p/size.x*23.0;
+        float key = floor(grid.x)+floor(grid.y)*31.0;
+        float s = rand1(key);
+        float r = length(fract(grid)-0.12-0.76*float2(rand1(key+70.0),rand1(key+140.0)));
+        c += silver*step(0.64,s)*(0.55+0.23*sin(time*1.2+key))*(1.0-smoothstep(0.0,0.047*s,r));
+        float cut = length(moon-float2(0.029,-0.023));
+        c = mix(c,silver,(1.0-smoothstep(0.077,0.079,d))*smoothstep(0.070,0.072,cut));
+
+        // Mirror the shore with increasing distortion toward the viewer.
+        float depth = max(0.0,(y-0.626)/0.374);
+        float z = sqrt(depth+0.018);
+        float t = time*0.68;
+        float wave = sin(320.0*z+4.0*sin(x*15.0+t)-t*2.0)
+                   + sin(530.0*z+3.0*cos(x*26.0-t)+t*2.4)
+                   + sin(185.0*z+x*32.0+t);
+        float a = x + wave*depth*0.035;
+        float b = y-0.748*depth+wave*depth*0.025;
+        if (b > 0.565-hill(a*4.1+5.0)) c = float3(0.145,0.30,0.455);
+        if (b > 0.601-hill(a*3.0+31.0)) c = float3(0.068,0.188,0.31);
+        float shore = 0.627-0.19*(a-0.57)*(a-0.57)-0.011*noise1(a*9.0);
+        if (b > 0.48) {
+          c = mix(c,float3(0.033,0.112,0.19),forest(a,(shore-b)*ratio,101.0,13.0));
+          float fog = b-0.598+0.014*noise1(a*5.0-t*0.12);
+          c = mix(c,float3(0.51,0.76,0.83),exp(-abs(fog)*58.0)*(0.16+0.44*noise1(a*3.7-t*0.19)));
+        }
+        if (depth > 0.0) {
+          c = mix(c*0.72,ink,smoothstep(0.0,0.91,depth));
+          float dx = (a-0.63)/(0.044+0.16*depth);
+          float trail = exp(-dx*dx)*(1.0-depth);
+          c += silver*(0.13*trail+smoothstep(0.72,2.72,wave)*(0.83*trail+0.038));
+        }
+        // Two wooded points frame the open channel.
+        float edge = max(0.0,max(0.37-x,x-0.81));
+        if (edge > 0.0 && b > 0.33) {
+          float bank = 0.626-edge*0.11-edge*0.035*noise1(x*24.0);
+          float trees = forest(a,(bank-b)*ratio,20.0,37.0);
+          c = mix(c,ink,trees*smoothstep(0.0,0.16,edge));
+        }
+        return half4(c,1.0);
+      }
+    """
+  }
+}
