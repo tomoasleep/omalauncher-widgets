@@ -1,0 +1,336 @@
+widget "sparkDash" {
+  page: 1
+  order: 20
+  size: 9x2
+  minSize: 6x2
+  meta { owl: 17; description: "GPU temperature and LLM speed/token dashboard from sparkDash"; version: "1.0"; license: "MIT"; category: "system" }
+
+  requires { pacman: ["curl", "jq"] }
+
+  // sparkDash's HTTP API is read over Linux in one command so the server address can be changed
+  // from the screen. Use a Tailscale Serve / SSH-tunnel / reverse-proxy URL reachable from Linux;
+  // the URL must end at the sparkDash server (a path prefix is fine).
+  state endpoint = "" persist
+  state draft = ""
+
+  source dash = cmd("u=" + sh(trim(endpoint)) + "\n" + """
+    u=$(printf '%s' "$u" | tr -d '[:space:]' | sed 's:/*$::')
+    if [ -z "$u" ]; then printf '{"unconfigured":true}'; exit 0; fi
+    sparks=$(curl -fsS --max-time 8 "$u/api/sparks") || { printf '{"error":"cannot reach sparkDash"}'; exit 0; }
+    id=$(printf '%s' "$sparks" | jq -r '.sparks[0].id // empty') || { printf '{"error":"bad /api/sparks response"}'; exit 0; }
+    [ -n "$id" ] || { printf '{"error":"no Spark units configured"}'; exit 0; }
+    metrics=$(curl -fsS --max-time 8 "$u/api/sparks/$(printf '%s' "$id" | jq -Rr @uri)/metrics") || { printf '{"error":"metrics unavailable"}'; exit 0; }
+    tokens=$(curl -fsS --max-time 8 "$u/api/llm-token-totals?range=today" 2>/dev/null || printf '{"series":[]}')
+    jq -cn --argjson sparks "$sparks" --argjson metrics "$metrics" --argjson tokens "$tokens" '
+      ($sparks.sparks[0]) as $s |
+      ([$tokens.series[]? | select(.sparkId == $s.id)]) as $ts |
+      ($metrics.metrics.gpu // {}) as $gpu |
+      ($metrics.metrics.llm // []) as $llm |
+      {
+        name: ($s.name // "Spark"),
+        online: ($metrics.online // $s.online // false),
+        gpu: {
+          temp: ($gpu.temperature // null),
+          usage: ($gpu.usage // null),
+          power: ($gpu.power.draw // null),
+          vramUsed: ($gpu.vram.used // null),
+          vramTotal: ($gpu.vram.total // null),
+          vramPct: ($gpu.vram.percentage // null)
+        },
+        llm: ($llm | map({
+          port: (.port // null),
+          available: (.available // false),
+          backend: (.backend // null),
+          model: (.modelId // "unknown"),
+          decode: (.generationTps // 0),
+          prefill: (.prefillTps // 0),
+          prefillActive: (.prefillActive // false),
+          decodeActive: (.decodeActive // false),
+          slotsActive: (.slotsActive // null),
+          slotsTotal: (.slotsTotal // null),
+          kv: (.kvCacheUsage // null),
+          running: (.requestsRunning // null),
+          waiting: (.requestsWaiting // null),
+          ttft: (.ttftSeconds // null),
+          context: (.contextLength // null)
+        })),
+        tokens: {
+          prompt: ([$ts[]? | .totals.promptTokens] | add // 0),
+          completion: ([$ts[]? | .totals.completionTokens] | add // 0),
+          cached: ([$ts[]? | .totals.cachedTokens] | add // 0),
+          cacheReported: ([$ts[]? | .totals.cacheReported] | any // false),
+          models: ([$ts[]? | .models[]?] | group_by(.modelId) | map({
+            model: (.[0].modelId // "unknown"),
+            prompt: (map(.promptTokens // 0) | add // 0),
+            completion: (map(.completionTokens // 0) | add // 0),
+            cached: (map(.cachedTokens // 0) | add // 0)
+          }) | sort_by(-(.prompt + .completion)) | .[:8])
+        }
+      }
+    '
+  """) every 5s json timeout 20s status
+
+  let configured = trim(endpoint) != ""
+  let out = dash == null ? null : dash.out
+  let error = !configured ? null : dash == null ? null : !dash.ok ? (dash.err != "" ? dash.err : "command failed") : (out.error ?? null)
+  let data = error == null && configured ? out : null
+  let gpu = data == null ? null : data.gpu
+  let llmList = data == null ? [] : (data.llm ?? [])
+  let llm = first(llmList.filter(x => x.available)) ?? first(llmList)
+  let tokens = data == null ? null : data.tokens
+  let totalTokens = tokens == null ? null : (tokens.prompt ?? 0) + (tokens.completion ?? 0)
+  let temp = gpu == null ? null : gpu.temp
+  let tempColor = temp == null ? foreground : temp >= 85 ? red : temp >= 75 ? yellow : green
+  let decode = llm == null ? null : llm.decode
+  let prefill = llm == null ? null : llm.prefill
+  let decodeColor = decode == null ? foreground : decode > 0 ? green : foreground
+  let prefillColor = prefill == null ? foreground : prefill > 0 ? cyan : foreground
+  let narrow = (tileWidth ?? 999) < 300
+
+  component Metric(label, value, detail, tint = foreground) {
+    Box {
+      padding: 8
+      radius: 8 * corners
+      background: alpha(surface, 0.7)
+      Column {
+        gap: 1
+        Text { text: label; style: label; color: foreground; maxLines: 1 }
+        Text { text: value; style: title; color: tint; maxLines: 1 }
+        Text { text: detail; style: small; color: foreground; maxLines: 1 }
+      }
+    }
+  }
+
+  component Detail(label, value, tint = foreground) {
+    Column {
+      gap: 0
+      Text { text: label; style: label; color: foreground; maxLines: 1 }
+      Text { text: value; style: body; color: tint; maxLines: 1 }
+    }
+  }
+
+  onTap: screen()
+
+  Column {
+    gap: 6
+    Row {
+      gap: 6
+      align: center
+      Text { text: "sparkDash"; style: label; color: accent; fontWeight: 700; weight: 1; maxLines: 1 }
+      if data != null {
+        if !narrow {
+          Text { text: data.name; style: label; color: foreground; maxLines: 1 }
+        }
+        Text { text: "●"; color: data.online ? green : red; fontSize: 11 }
+      }
+    }
+
+    if !configured {
+      Column {
+        gap: 4
+        Text { text: "sparkDash server not set"; style: title; color: foreground }
+        Text { text: "tap to enter the URL in settings"; style: small; color: foreground }
+      }
+    } else if error != null {
+      Column {
+        gap: 4
+        Text { text: "sparkDash offline"; style: title; color: red }
+        Text { text: error; style: small; color: foreground; maxLines: 2 }
+        if tokens != null && totalTokens > 0 {
+          Text { text: "last session: ${fmtNum(totalTokens, {compact: true})} tokens"; style: small; color: foreground }
+        }
+      }
+    } else if data == null {
+      Text { text: "connecting to sparkDash…"; style: body; color: foreground }
+    } else {
+      Row {
+        gap: 6
+        align: top
+        Metric {
+          label: "GPU TEMP"
+          value: temp != null ? "${round(temp)}°C" : "—"
+          detail: llm != null ? "${llm.backend ?? "llm"} · ${fmtNum(gpu.usage ?? 0)}% load" : gpu != null && gpu.usage != null ? "${round(gpu.usage)}% load" : "—"
+          tint: tempColor
+          weight: 1
+        }
+        Metric {
+          label: "PREFILL"
+          value: prefill != null ? "${fmtNum(prefill, {compact: true})}" : "—"
+          detail: "tok/s"
+          tint: prefillColor
+          weight: 1
+        }
+        Metric {
+          label: "DECODE"
+          value: decode != null ? "${fmtNum(decode, 1)}" : "—"
+          detail: "tok/s"
+          tint: decodeColor
+          weight: 1
+        }
+      }
+
+      Row {
+        gap: 8
+        align: center
+        Column {
+          gap: 0
+          weight: 1
+          Text { text: "TOKENS · LAST 24H"; style: label; color: foreground; maxLines: 1 }
+          Text {
+            text: tokens == null ? "—" : "${fmtNum(tokens.prompt ?? 0, {compact: true})} in · ${fmtNum(tokens.completion ?? 0, {compact: true})} out"
+            style: small
+            color: foreground
+            maxLines: 1
+          }
+        }
+        Text {
+          text: totalTokens == null ? "—" : fmtNum(totalTokens, {compact: true, digits: 1})
+          style: title
+          color: totalTokens != null && totalTokens > 0 ? accent : foreground
+          maxLines: 1
+        }
+      }
+    }
+  }
+
+  screen {
+    title: "sparkDash"
+    Column {
+      scroll: true
+      onPull: refresh()
+      padding: 16
+      gap: 14
+
+      Row {
+        gap: 8
+        align: center
+        Column {
+          gap: 0
+          weight: 1
+          Text { text: "sparkDash"; style: title; maxLines: 1 }
+          Text {
+            text: !configured ? "server not set" : error != null ? "offline" : data == null ? "connecting…" : "${data.name} · ${data.online ? "online" : "offline"}"
+            style: small
+            color: error != null ? red : foreground
+            maxLines: 2
+          }
+        }
+        Button { text: "refresh"; color: foreground; onTap: refresh() }
+      }
+
+      Column {
+        gap: 6
+        Text { text: "Server URL"; style: label; color: foreground }
+        Input {
+          text: endpoint
+          placeholder: "http://sparkdash.local:5555"
+          onSubmit: endpoint = trim(value)
+          onChange: draft = value
+        }
+        Row {
+          gap: 8
+          align: center
+          Button {
+            text: configured ? "save URL" : "set URL"
+            onTap: endpoint = trim(draft) == "" ? endpoint : trim(draft)
+          }
+          if configured {
+            Button { text: "clear"; color: foreground; onTap: { endpoint = ""; draft = "" } }
+          }
+        }
+        Text {
+          text: "URLを入力して Enter / 送信キー。Linux から届く sparkDash の URL（Tailscale Serve・リバースプロキシ・SSH トンネルなど）を指定。Token 認証が必要な構成には未対応です。"
+          style: small
+          color: foreground
+        }
+      }
+
+      if error != null {
+        Column {
+          gap: 4
+          Text { text: "接続できません"; style: body; color: red }
+          Text { text: error; style: small; color: foreground }
+          if dash != null && dash.err != "" {
+            Text { text: dash.err; style: small; color: foreground; maxLines: 4 }
+          }
+          Text { text: "URL と、Linux から sparkDash に到達できるかを確認してください。"; style: small; color: foreground }
+        }
+      }
+
+      if data != null {
+        // GPU
+        Column {
+          gap: 8
+          Text { text: "GPU"; style: label; color: foreground }
+          Row {
+            gap: 8
+            Detail { label: "temperature"; value: temp != null ? "${round(temp)}°C" : "—"; tint: tempColor; weight: 1 }
+            Detail { label: "usage"; value: gpu != null && gpu.usage != null ? "${fmtNum(gpu.usage, 1)}%" : "—"; weight: 1 }
+            Detail { label: "power"; value: gpu != null && gpu.power != null ? "${fmtNum(gpu.power, 1)} W" : "—"; weight: 1 }
+          }
+          if gpu != null && gpu.vramPct != null {
+            Text { text: "VRAM ${fmtNum(gpu.vramPct, 1)}%${gpu.vramUsed != null && gpu.vramTotal != null ? " · ${fmtBytes(gpu.vramUsed * 1000000)} / ${fmtBytes(gpu.vramTotal * 1000000)}" : ""}"; style: small; color: foreground }
+            Progress { value: gpu.vramPct; color: gpu.vramPct > 90 ? red : gpu.vramPct > 75 ? yellow : accent }
+          }
+        }
+
+        // LLM
+        Column {
+          gap: 8
+          Text { text: "LLM"; style: label; color: foreground }
+          if llm == null {
+            Text { text: "LLM endpoint not configured or not probed by sparkDash"; style: small; color: foreground }
+          } else {
+            Text { text: "${llm.model} · ${llm.backend ?? "unknown"}${llm.port != null ? " · :${llm.port}" : ""}"; style: body; maxLines: 2 }
+            Row {
+              gap: 8
+              Detail { label: "prefill"; value: "${fmtNum(prefill ?? 0, {compact: true})} tok/s"; tint: prefillColor; weight: 1 }
+              Detail { label: "decode"; value: "${fmtNum(decode ?? 0, 1)} tok/s"; tint: decodeColor; weight: 1 }
+            }
+            Row {
+              gap: 8
+              Detail { label: "slots"; value: llm.slotsActive != null ? "${llm.slotsActive}${llm.slotsTotal != null ? " / ${llm.slotsTotal}" : ""}" : "—"; weight: 1 }
+              Detail { label: "KV cache"; value: llm.kv != null ? "${round(llm.kv * 100)}%" : "—"; weight: 1 }
+              Detail { label: "TTFT"; value: llm.ttft != null ? "${fmtNum(llm.ttft, 2)} s" : "—"; weight: 1 }
+            }
+            Row {
+              gap: 8
+              Detail { label: "running / waiting"; value: "${llm.running ?? "—"} / ${llm.waiting ?? "—"}"; weight: 1 }
+              Detail { label: "context"; value: llm.context != null ? fmtNum(llm.context) : "—"; weight: 1 }
+            }
+            if llm.kv != null {
+              Progress { value: llm.kv * 100; color: llm.kv > 0.9 ? red : llm.kv > 0.75 ? yellow : cyan }
+            }
+          }
+        }
+
+        // Tokens
+        Column {
+          gap: 8
+          Text { text: "TOKENS · LAST 24H"; style: label; color: foreground }
+          Row {
+            gap: 8
+            Detail { label: "total"; value: totalTokens != null ? fmtNum(totalTokens, {compact: true, digits: 2}) : "—"; tint: accent; weight: 1 }
+            Detail { label: "prompt"; value: fmtNum(tokens.prompt ?? 0, {compact: true, digits: 1}); weight: 1 }
+            Detail { label: "completion"; value: fmtNum(tokens.completion ?? 0, {compact: true, digits: 1}); weight: 1 }
+          }
+          if tokens != null && tokens.cacheReported {
+            Text { text: "cached prompt: ${fmtNum(tokens.cached ?? 0, {compact: true, digits: 1})}"; style: small; color: foreground }
+          }
+          if tokens != null && len(tokens.models ?? []) > 0 {
+            for m in tokens.models key m.model {
+              Row {
+                gap: 8
+                align: center
+                Text { text: m.model; style: small; weight: 1; maxLines: 1 }
+                Text { text: "${fmtNum(m.prompt + m.completion, {compact: true, digits: 1})}"; style: body; color: accent; maxLines: 1 }
+              }
+            }
+          } else {
+            Text { text: "no token counters recorded for this unit"; style: small; color: foreground }
+          }
+        }
+      }
+    }
+  }
+}

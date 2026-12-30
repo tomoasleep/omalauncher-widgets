@@ -1,0 +1,309 @@
+face "Dashboard" {
+  meta { owl: 23 }
+  page: -2
+  requires { pacman: ["python", "ca-certificates"] }
+  source tick = clock every 1s
+  source now = clock every 1m
+  source bat = android.battery
+  source sim = android.sim
+  source modes = android.modes
+  source cal = android.calendar
+  source alarm = android.alarm
+  source m = android.media
+  source wx = http("https://wttr.in/?format=j1") every 30m timeout 12s json
+  source feed = cmd("""
+    python - <<'PY'
+    import json, time, urllib.request
+    try:
+        with urllib.request.urlopen('https://qiita.com/api/v2/items?per_page=20&query=stocks%3A%3E10',timeout=12) as r:
+            items=json.load(r)
+        rows=[dict(title=x['title'],link=x['url'],author=x['user']['id'],
+                   likes=x['likes_count'],stocks=x['stocks_count'],
+                   tags=[t['name'] for t in x['tags'][:3]]) for x in items
+                   if x['url'].startswith('https://qiita.com/')]
+        print(json.dumps(dict(rows=rows,stamp=int(time.time()))))
+    except (OSError,ValueError,KeyError,TypeError):
+        print('{}')
+    PY
+  """) every 30m timeout 18s json
+  state cache = null persist
+  on feed first { if len(feed.rows) { cache = feed } }
+  state tab = 0
+  state selected = 0
+  let posts = cache.rows ?? []
+  let sorted = (tab == 0 ? posts.sortBy(p => -p.stocks) : posts).take(3)
+  let cur = wx.current_condition[0]
+  let code = num(cur.weatherCode)
+  let sky = code == 113 ? "晴れ" : code == 116 ? "晴れ時々曇り" : code <= 122 ? "曇り" : contains([143,248,260],code) ? "霧" : contains([200,386,389,392,395],code) ? "雷雨" : contains([179,182,185,227,230,317,320,323,326,329,332,335,338,350,362,365,368,371,374,377],code) ? "雪" : "雨"
+  let age = (now - 947182440) / 86400 % 29.53059
+  let moon = ["新月","三日月","上弦","満ちる月","満月","欠ける月","下弦","有明月"][round(age / 29.53059 * 8) % 8]
+  let hasSim = sim.available && sim.present && !modes.airplane
+  let carrier = modes.airplane ? "機内モード" : hasSim ? sim.carrier || "モバイル" : "SIMなし"
+  let track = m.available && len(m.title)
+  let roomy = (tileWidth ?? 400) >= 555
+  let margin = roomy ? 26 : 16
+  let W = (tileWidth ?? 400) - 2*margin
+  let hero = min(245,W*0.365)
+  let paper = #f5f5ed
+  let ink = #101b17
+  let gray = #526058
+  let rule = #bbc3b9
+  let acid = #bbfa48
+  let pine = #00724c
+  let display = "https://raw.githubusercontent.com/google/fonts/main/ofl/anton/Anton-Regular.ttf"
+  let day = now + selected*86400
+  let keyDay = fmtTime(day,"yyyyMMdd")
+  let events = (cal.events ?? []).filter(e => fmtTime(e.start,"yyyyMMdd") <= keyDay && fmtTime(e.end-1,"yyyyMMdd") >= keyDay)
+  let forecast = flatten(range(2).map(i => (wx.weather[i].hourly ?? []).map(h => {hour:i*24+num(h.time)/100,t:num(h.tempC)}))).filter(a => a.hour > num(fmtTime(now,"H"))).take(6)
+  let temps = forecast.map(a => a.t)
+  let low = sort(temps)[0]
+  let high = reverse(sort(temps))[0]
+  padding: 0
+  background: paper
+
+  component Rule() {
+    Box { fill: width; height: 1; background: rule }
+  }
+  component Agenda() {
+    Column {
+      fill: width; gap: 12
+      Row {
+        fill: width; align: center
+        Text { text: selected == 0 ? "今日の予定" : fmtTime(day,"M月d日の予定"); weight: 1; font: sans; fontSize: 17; bold: true; color: ink; onTap: calendar("open") }
+        Text { text: "↗"; font: sans; fontSize: 18; color: pine; onTap: calendar("open") }
+      }
+      Row {
+        fill: width; gap: 2
+        for i in range(7) {
+          let d = now+i*86400
+          Column {
+            weight: 1; gap: 5; align: center; padding: [0,7]; radius: 15
+            background: selected == i ? ink : transparent
+            onTap: selected = i
+            Text { text: fmtTime(d,"E",null,"ja"); font: sans; fontSize: 10; align: center; color: selected == i ? acid : gray }
+            Text { text: fmtTime(d,"d"); font: sans; fontSize: 14; bold: true; align: center; color: selected == i ? paper : ink }
+          }
+        }
+      }
+      if !cal.granted {
+        Text { text: "カレンダーを連携 ↗"; font: sans; color: pine; fontSize: 14; onTap: calendar("request") }
+      } else if !len(events) {
+        Text { text: selected == 0 ? "このあとの予定はありません" : "予定はありません"; font: sans; color: gray; fontSize: 13 }
+      } else {
+        for e in events.take(3) {
+          Row {
+            fill: width; align: center; onTap: calendar("open",e)
+            Text { text: e.allDay ? "終日" : fmtTime(e.start,"HH:mm"); width: 42; font: sans; fontSize: 13; color: pine }
+            Text { text: e.title || "予定"; weight: 1; maxLines: 2; font: sans; fontSize: 13; color: ink }
+          }
+        }
+        if len(events) > 3 { Text { text: "ほか ${len(events)-3} 件 ↗"; font: sans; color: pine; onTap: calendar("open") } }
+      }
+      if alarm.set { Text { text: "アラーム  ${fmtTime(alarm.time,"M/d HH:mm")}"; font: sans; fontSize: 12; color: gray } }
+      Row {
+        fill: width; padding: [0,6]; align: center; onTap: url("obsidian://daily?vault=obsidian-vault-tomoasleep")
+        Text { text: "デイリーノート"; weight: 1; color: pine; font: sans; bold: true; fontSize: 13 }
+        Text { text: "＋"; color: pine; font: sans; fontSize: 16 }
+      }
+    }
+  }
+
+  component Player() {
+    Column {
+      fill: width; gap: 10; background: ink; padding: 16
+      onTap: media("open")
+      Row {
+        fill: width; align: center
+        Text { text: m.playing ? "NOW PLAYING" : "STEREO"; weight: 1; font: mono; fontSize: 10; letterSpacing: 1.6; color: acid }
+        Text { text: "↗"; color: paper; font: sans; fontSize: 14 }
+      }
+      Box {
+        fill: width; height: roomy ? min(150,hero*0.66) : 60
+        Canvas {
+          fill: true
+          let r = height*0.48
+          let x = width*0.5
+          for i in range(21) {
+            let a = (i-10)*0.1
+            let y = height/2+r*a
+            let off = r*sqrt(max(0,1-a*a))
+            line(0,y,x-off-6,y,stroke:#426256,width:0.65)
+            line(x+off+6,y,width,y,stroke:#426256,width:0.65)
+          }
+          for i in range(13) { circle(x,height/2,r*(0.35+0.05*i),stroke:mix(#436b57,#d5e6c0,i/14),width:0.7) }
+          circle(x,height/2,r*0.3,fill:acid)
+          circle(x,height/2,2,fill:ink)
+        }
+        if track && m.art { Image { src: m.art; fill: true; fit: cover } }
+      }
+      Text { text: track ? m.title : m.available ? "再生していません" : "メディアの表示を許可"; color: paper; font: sans; fontSize: 14; bold: true; maxLines: 2 }
+      if track {
+        Text { text: m.artist ?? ""; color: #bccbc1; font: sans; fontSize: 12; maxLines: 1 }
+        if m.duration > 0 {
+          Text { text: "${fmtTime(m.position,"mm:ss","UTC")}  /  ${fmtTime(m.duration,"mm:ss","UTC")}"; font: mono; fontSize: 11; color: acid }
+        }
+        Row {
+          fill: width
+          for k in range(3) {
+            Text { text: ["Ⅰ◀",m.playing ? "Ⅱ" : "▶","▶Ⅰ"][k]; weight: 1; align: center; padding: [0,8]; color: paper; font: sans; onTap: media(["previous","toggle","next"][k]) }
+          }
+        }
+      }
+    }
+  }
+
+  component Articles() {
+    Column {
+      fill: width; gap: 0
+      Row {
+        fill: width; align: center; gap: 10
+        Text { text: "Qiita"; weight: 1; font: sans; fontSize: 26; letterSpacing: -1; fontWeight: 900; color: pine; onTap: url("https://qiita.com/") }
+        for i in range(2) {
+          Text { text: i == 0 ? "ストック順" : "新着順"; font: sans; fontSize: 12; bold: true; color: tab == i ? ink : gray; background: tab == i ? acid : transparent; padding: [6,5]; onTap: tab = i }
+        }
+      }
+      if !len(feed.rows) {
+        Text { text: feed == null ? "更新中…" : cache ? "前回の記事を表示中" : "タップして再取得"; color: gray; font: sans; fontSize: 13; onTap: refresh() }
+      }
+      for i in range(len(sorted)) {
+        let p = sorted[i]
+        Column {
+          fill: width; padding: [0,16]; gap: 7; onTap: url(p.link)
+          Row {
+            align: center; fill: width; gap: 6
+            Text { text: "0${i+1}"; font: mono; bold: true; color: pine; fontSize: 11 }
+            Box { width: 16; height: 1; background: pine }
+            Text { text: "@${p.author}"; font: sans; fontSize: 12; color: gray; weight: 1; maxLines: 1 }
+            Text { text: "♡ ${p.likes}   ${p.stocks} ストック"; font: sans; fontSize: 11; color: gray }
+          }
+          Text { text: p.title; font: sans; fontSize: i == 0 ? 22 : 16; fontWeight: 800; color: ink; maxLines: 3 }
+          Text { text: p.tags.map(t => "#${t}").join("   "); color: pine; font: sans; fontSize: 12; maxLines: 1 }
+        }
+        Rule {}
+      }
+      Text { text: cache ? "${fmtTime(cache.stamp,"HH:mm")} 更新   ↻" : "再読み込み ↻"; padding: [0,10]; font: sans; fontSize: 12; color: gray; onTap: refresh() }
+    }
+  }
+
+  Column {
+    weight: 1; fill: width; scroll: true; gap: 0; padding: [margin,12,margin,screenInset+12]
+    Row {
+      align: center; fill: width; padding: [0,7,0,12]
+      Text { text: "Daily."; font: sans; fontWeight: 900; letterSpacing: -1.5; fontSize: 30; color: ink }
+      Spacer { weight: 1 }
+      Text { text: upper(fmtTime(now,"yyyy.MM.dd   EEE",null,"en")); font: mono; fontSize: 13; letterSpacing: 1; color: ink; onTap: calendar("open") }
+    }
+    Box { height: 3; fill: width; background: ink }
+    Row {
+      fill: width; align: center; gap: 0
+      Canvas {
+        weight: 1; height: hero
+        onTap: { if alarm.app { androidApp(alarm.app) } }
+        let fs = min(width*0.412,height*0.71)
+        let digits = fmtTime(now,"HHmm")
+        for i in range(4) {
+          text(sub(digits,i,i+1),width*[0.1,0.318,0.626,0.844][i],height*0.5,size:fs,font:display,color:ink,align:center)
+        }
+        for y in [0.385,0.635] { circle(width*0.47,height*y,fs*0.065,fill:pine) }
+      }
+      Canvas {
+        size: hero
+        onTap: url("https://wttr.in/")
+        let r = width*0.408
+        let x = width/2
+        let y = height/2
+        let phase = age*6.283185/29.53059
+        let side = age > 14.765 ? -1 : 1
+        circle(x,y,r,fill:ink)
+        for i in range(61) {
+          let a = (i+0.5)/61*2-1
+          let d = sqrt(1-a*a)*r
+          line(x+side*d*cos(phase),y+a*r,x+side*d,y+a*r,stroke:acid,width:r*0.025)
+        }
+        for i in range(60) {
+          rotate(i*6,x,y) {
+            line(x,y-r-3,x,y-r-(i%5==0 ? 9 : 5),stroke:ink,width:i%5==0 ? 1.3 : 0.6)
+          }
+        }
+        rotate(num(fmtTime(tick,"s"))*6,x,y) { circle(x,y-r-6,4,fill:pine) }
+      }
+    }
+    Row {
+      fill: width; align: center; padding: [0,0,0,14]
+      Text { text: ["遠回りをしよう","同じ空、違う物語","好奇心とやさしさを","晴れた空、やさしい日々","静かな風、明るい日","ゆっくりな朝、大きな考え"][num(fmtTime(now,"D"))%6]; font: sans; fontSize: 12; color: gray; weight: 1 }
+      Text { text: "${moon}   /   月齢 ${round(age,1)}"; width: hero; align: center; font: sans; fontSize: 12; color: ink }
+    }
+    Box { fill: width; height: 1; background: ink }
+    Row {
+      fill: width; gap: 12; align: center; padding: [0,15]
+      Column {
+        gap: 1; onTap: url("https://wttr.in/")
+        Text { text: cur ? "${cur.temp_C}°C" : "予報 ↗"; color: ink; font: sans; fontSize: roomy ? 32 : 22; bold: true }
+        Text { text: cur ? sky : "天気"; color: gray; font: sans; fontSize: 12 }
+      }
+      Canvas {
+        weight: 1; height: 66
+        onTap: url("https://wttr.in/")
+        if len(temps) == 6 {
+          let pts = range(6).map(i => [12+i*(width-24)/5,37-(temps[i]-low)*18/max(1,high-low)])
+          path(pts+[[width-12,45],[12,45]],closed:true,fill:alpha(acid,0.48))
+          path(pts,stroke:pine,width:1.5)
+          for i in range(6) {
+            let p = pts[i]
+            circle(p[0],p[1],2.5,fill:pine)
+            text("${temps[i]}°",p[0],p[1]-10,size:10,font:sans,color:ink,align:center)
+            text(pad(forecast[i].hour%24,2,"0"),p[0],57,size:10,font:mono,color:gray,align:center)
+          }
+        }
+      }
+      if roomy {
+        Box { width: 1; height: 54; background: rule }
+        Device { width: hero-14 }
+      }
+    }
+    if !roomy { Device { fill: width; padding: [0,0,0,14] } }
+    Box { height: 2; fill: width; background: ink }
+    if roomy {
+      Row {
+        fill: width; gap: 20; align: top; padding: [0,18]
+        Articles { weight: 1 }
+        Column {
+          width: hero; gap: 18
+          Agenda {}
+          Player {}
+        }
+      }
+    } else {
+      Column {
+        fill: width; gap: 16; padding: [0,16]
+        Agenda {}
+        Player {}
+        Articles {}
+      }
+    }
+  }
+  component Device() {
+    Column {
+      fill: width; gap: 10
+      Row {
+        fill: width; align: center; onTap: settings("battery")
+        Text { text: bat.charging ? "↯ ${bat.level}%" : "${bat.level}%"; font: mono; color: ink; fontSize: 13; bold: true }
+        Row {
+          weight: 1; gap: 2
+          for i in range(18) { Box { weight: 1; height: 12; background: i*100/18 < bat.level ? pine : rule } }
+        }
+      }
+      Row {
+        fill: width; align: center; onTap: settings("internet")
+        Text { text: carrier; color: gray; font: sans; fontSize: 12; weight: 1; maxLines: 1 }
+        Text { text: modes.wifi ? "Wi-Fi" : sim.roaming ? "ローミング" : hasSim && sim.data == false ? "データオフ" : ""; color: ink; font: sans; fontSize: 13; bold: true }
+        if hasSim {
+          Row {
+            align: bottom; gap: 2
+            for i in range(4) { Box { width: 3; height: 4+i*3; background: i < sim.signal ? pine : rule } }
+          }
+        }
+      }
+    }
+  }
+}
